@@ -11,7 +11,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Install the OTEL bootstrap agent
-RUN opentelemetry-bootstrap -a install
+# RUN opentelemetry-bootstrap -a install
 
 # Copy the rest of the application code into the container
 COPY . .
@@ -20,5 +20,5 @@ COPY . .
 EXPOSE 5000
 
 # Define the command to run the application
-#CMD [ "python", "compute.py"]
-CMD [ "opentelemetry-instrument", "--service_name", "ht-python-service", "python", "compute.py" ]
+CMD [ "python", "compute.py"]
+# CMD [ "opentelemetry-instrument", "--service_name", "ht-python-service", "python", "compute.py" ]

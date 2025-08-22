@@ -1,5 +1,16 @@
 package com.bbsod.demo;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongCounter;
+import io.opentelemetry.api.metrics.Meter;
+import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
+import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
+import io.opentelemetry.sdk.metrics.export.PeriodicMetricReaderBuilder;
+import io.opentelemetry.sdk.resources.Resource;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,26 +26,74 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.ParseException;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
+import org.apache.hc.core5.http.io.entity.StringEntity;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
-
 public class MyServlet extends HttpServlet {
+    private static final String INSTRUMENTATION_NAME = MyServlet.class.getName();
+    private final Meter meter;
+    private final LongCounter requestCounter;
+    private final LongCounter dbRequestCounter;
 
     // Constructor
     public MyServlet() {
+        OpenTelemetry otel = initOpenTelemetry();
+        this.meter = otel.getMeter(INSTRUMENTATION_NAME);
+        this.requestCounter = meter.counterBuilder("app.request.requests")
+            .setDescription("Counts HTTP requests")
+            .build();
+        this.dbRequestCounter = meter.counterBuilder("app.db.db_requests")
+            .setDescription("Counts DB requests")
+            .build();
+    }
+
+    static OpenTelemetry initOpenTelemetry() {
+      // Setup resource with service.name
+      Resource resource = Resource.create(Attributes.of(AttributeKey.stringKey("service.name"), "tomcat-service"));
+      // Metrics
+      SdkMeterProvider meterProvider = initSdkMeterProvider(resource);
+
+      OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
+          .setMeterProvider(meterProvider)
+          .build();
+      // Tracing
+      // Logging
+
+      // Making sure to close the SDK on shutdown
+      Runtime.getRuntime().addShutdownHook(new Thread(sdk::close));
+
+      return sdk;
+    }
+
+    static SdkMeterProvider initSdkMeterProvider(Resource resource) {
+      OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
+          .setEndpoint("http://ht-otel-collector:4317")
+          .build();
+
+      PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
+          .setInterval(java.time.Duration.ofSeconds(10))
+          .build();
+
+      SdkMeterProvider sdkMeterProvider = SdkMeterProvider.builder()
+          .setResource(resource)
+          .registerMetricReader(metricReader)
+          .build();
+
+      return sdkMeterProvider;
     }
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
-
+        requestCounter.add(1, Attributes.of(AttributeKey.stringKey("method"), "GET"));
         List<JSONObject> dataList = new ArrayList<>();
         PrintWriter out = response.getWriter();
         response.setContentType("text/html");
@@ -47,6 +106,7 @@ public class MyServlet extends HttpServlet {
         }
 
         // Establish database connection and get data
+        dbRequestCounter.add(1, Attributes.of(AttributeKey.stringKey("db.system"), "mysql"));
 
         // JDBC connection parameters
         String jdbcUrl = "jdbc:mysql://ht-mysql:3306/mydatabase";
@@ -122,6 +182,8 @@ public class MyServlet extends HttpServlet {
                 String responseString = EntityUtils.toString(response.getEntity());
                 JSONObject responseJson = new JSONObject(responseString);
                 return responseJson.get("average_age").toString();
+            } catch (ParseException e) {
+              throw new RuntimeException(e);
             }
         }
     }
