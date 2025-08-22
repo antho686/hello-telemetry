@@ -38,10 +38,10 @@ services:
     container_name: ht-python-service
     build:
       context: ./python-service
-    environment:
-      - OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true
-      - OTEL_SERVICE_NAME=ht-python-service
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ht-otel-collector:4317
+#    environment:
+#      - OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true
+#      - OTEL_SERVICE_NAME=ht-python-service
+#      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ht-otel-collector:4317
     ports:
       - "5000:5000"
     networks:

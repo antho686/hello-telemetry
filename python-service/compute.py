@@ -1,20 +1,23 @@
 from flask import Flask, request, jsonify
+from otel_metrics import compute_request_counter
 
 app = Flask(__name__)
 
 @app.route('/compute_average_age', methods=['POST'])
-def compute_average_age():  
+def compute_average_age():
+    # Increment the request counter
+    compute_request_counter.add(1)
 
     # Process the request data
     data = request.json['data']
     if not data:
         return jsonify({'error': 'No data provided'}), 400
-    
+
     # Extract ages from the data
     ages = [item['age'] for item in data if 'age' in item]
     if not ages:
         return jsonify({'error': 'No age data available'}), 400
-    
+
     # Compute the average age
     average_age = round(sum(ages) / len(ages), 1)
 
