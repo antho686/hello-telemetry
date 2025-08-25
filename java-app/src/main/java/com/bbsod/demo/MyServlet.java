@@ -1,5 +1,6 @@
 package com.bbsod.demo;
 
+import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
@@ -8,20 +9,8 @@ import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
-import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
-import io.opentelemetry.context.Context;
-import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporter;
-import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter;
-import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
 import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender;
-import io.opentelemetry.sdk.OpenTelemetrySdk;
-import io.opentelemetry.sdk.logs.SdkLoggerProvider;
-import io.opentelemetry.sdk.logs.export.BatchLogRecordProcessor;
-import io.opentelemetry.sdk.metrics.SdkMeterProvider;
-import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
-import io.opentelemetry.sdk.resources.Resource;
-import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
@@ -54,11 +43,10 @@ public class MyServlet extends HttpServlet {
     private final LongCounter requestCounter;
     private final LongCounter dbRequestCounter;
     private static final java.util.logging.Logger julLogger = java.util.logging.Logger.getLogger("jul-logger");
-    private Context parentContext;
 
     // Constructor
     public MyServlet() {
-        OpenTelemetry openTelemetry = initOpenTelemetry();
+        OpenTelemetry openTelemetry = GlobalOpenTelemetry.get();
 
         this.meter = openTelemetry.getMeter(INSTRUMENTATION_NAME);
         this.requestCounter = meter.counterBuilder("app.request.requests")
@@ -77,115 +65,9 @@ public class MyServlet extends HttpServlet {
         SLF4JBridgeHandler.install();
     }
 
-    static OpenTelemetry initOpenTelemetry() {
-        // Setup resource with service.name
-        Resource resource = Resource.create(Attributes.of(AttributeKey.stringKey("service.name"), "tomcat-service"));
-
-        // Metrics
-        OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
-            .setInterval(java.time.Duration.ofSeconds(10))
-            .build();
-
-        SdkMeterProvider meterProvider = SdkMeterProvider.builder()
-            .setResource(resource)
-            .registerMetricReader(metricReader)
-            .build();
-
-        // Tracing
-        OtlpGrpcSpanExporter spanExporter = OtlpGrpcSpanExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        SimpleSpanProcessor spanProcessor = SimpleSpanProcessor.builder(spanExporter).build();
-
-        SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
-            .setResource(resource)
-            .addSpanProcessor(spanProcessor)
-            .build();
-
-        // Logging
-        OtlpGrpcLogRecordExporter otlpGrpcLogRecordExporter = OtlpGrpcLogRecordExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        BatchLogRecordProcessor batchLogRecordProcessor = BatchLogRecordProcessor.builder(otlpGrpcLogRecordExporter)
-            .build();
-
-        SdkLoggerProvider loggerProvider = SdkLoggerProvider.builder()
-            .setResource(resource)
-            .addLogRecordProcessor(batchLogRecordProcessor)
-            .build();
-
-        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
-            .setMeterProvider(meterProvider)
-            .setTracerProvider(tracerProvider)
-            .setLoggerProvider(loggerProvider)
-            .build();
-
-        // Making sure to close the SDK on shutdown
-        Runtime.getRuntime().addShutdownHook(new Thread(sdk::close));
-
-        return sdk;
-    }
-
-    static SdkMeterProvider initSdkMeterProvider(Resource resource) {
-        OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
-            .setInterval(java.time.Duration.ofSeconds(10))
-            .build();
-
-        return SdkMeterProvider.builder()
-            .setResource(resource)
-            .registerMetricReader(metricReader)
-            .build();
-    }
-
-    static SdkTracerProvider initSdkTracerProvider(Resource resource) {
-        OtlpGrpcSpanExporter spanExporter = OtlpGrpcSpanExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        SimpleSpanProcessor spanProcessor = SimpleSpanProcessor.builder(spanExporter).build();
-
-        return SdkTracerProvider.builder()
-            .setResource(resource)
-            .addSpanProcessor(spanProcessor)
-            .build();
-    }
-
-    static SdkLoggerProvider initSdkLoggerProvider(Resource resource) {
-        OtlpGrpcLogRecordExporter otlpGrpcLogRecordExporter = OtlpGrpcLogRecordExporter.builder()
-            .setEndpoint(OTLP_GRPC_ENDPOINT)
-            .build();
-
-        BatchLogRecordProcessor batchLogRecordProcessor = BatchLogRecordProcessor.builder(otlpGrpcLogRecordExporter)
-            .build();
-
-        return SdkLoggerProvider.builder()
-            .setResource(resource)
-            .addLogRecordProcessor(batchLogRecordProcessor)
-            .build();
-    }
-
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
-        // Start parent span for the request
-        Span parentSpan = tracer.spanBuilder("GetRequest")
-//            .setSpanKind(SpanKind.SERVER)
-            .setNoParent()
-            .startSpan();
-        parentSpan.makeCurrent();
-        parentContext = Context.current().with(parentSpan);
-
-        // Increment Metrics request counter
         requestCounter.add(1, Attributes.of(AttributeKey.stringKey("method"), "GET"));
 
         List<JSONObject> dataList = new ArrayList<>();
@@ -195,7 +77,6 @@ public class MyServlet extends HttpServlet {
         // Start a span for the sleep operation
         Span sleepSpan = tracer.spanBuilder("SleepForTwoSeconds")
             .setSpanKind(SpanKind.INTERNAL)
-            .setParent(parentContext)
             .startSpan();
 
         // Sleep for 2 seconds
@@ -214,7 +95,6 @@ public class MyServlet extends HttpServlet {
         // Start a span for the database operation
         Span dbSpan = tracer.spanBuilder("DatabaseQuery")
             .setSpanKind(SpanKind.CLIENT)
-            .setParent(parentContext)
             .startSpan();
 
         // JDBC connection parameters
@@ -283,10 +163,7 @@ public class MyServlet extends HttpServlet {
         // Start a span for the HTTP client operation
         Span computeSpan = tracer.spanBuilder("ComputeRequest")
             .setSpanKind(SpanKind.CLIENT)
-            .setParent(parentContext)
             .startSpan();
-
-        Context traceContext = Context.current().with(computeSpan);
 
         try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
             HttpPost httpPost = new HttpPost("http://ht-python-service:5000/compute_average_age");
@@ -297,10 +174,6 @@ public class MyServlet extends HttpServlet {
 
             StringEntity entity = new StringEntity(requestData.toString());
             httpPost.setEntity(entity);
-
-            // W3C Trace Context Propagation
-            W3CTraceContextPropagator traceContextPropagator = W3CTraceContextPropagator.getInstance();
-            traceContextPropagator.inject(traceContext, httpPost, HttpPost::setHeader);
 
             try (CloseableHttpResponse response = httpClient.execute(httpPost)) {
                 String responseString = EntityUtils.toString(response.getEntity());
