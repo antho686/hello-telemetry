@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from otel_metrics import compute_request_counter
+from otel_metrics import compute_request_counter, tracer
 
 app = Flask(__name__)
 
@@ -8,18 +8,20 @@ def compute_average_age():
     # Increment the request counter
     compute_request_counter.add(1)
 
-    # Process the request data
-    data = request.json['data']
-    if not data:
-        return jsonify({'error': 'No data provided'}), 400
+    # Start a new trace span
+    with tracer.start_as_current_span("compute_average_age") as span:
+        # Process the request data
+        data = request.json['data']
+        if not data:
+            return jsonify({'error': 'No data provided'}), 400
 
-    # Extract ages from the data
-    ages = [item['age'] for item in data if 'age' in item]
-    if not ages:
-        return jsonify({'error': 'No age data available'}), 400
+        # Extract ages from the data
+        ages = [item['age'] for item in data if 'age' in item]
+        if not ages:
+            return jsonify({'error': 'No age data available'}), 400
 
-    # Compute the average age
-    average_age = round(sum(ages) / len(ages), 1)
+        # Compute the average age
+        average_age = round(sum(ages) / len(ages), 1)
 
     return jsonify({'average_age': average_age})
 
