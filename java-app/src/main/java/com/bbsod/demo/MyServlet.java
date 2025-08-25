@@ -10,29 +10,23 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporter;
 import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter;
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
+import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.logs.SdkLoggerProvider;
+import io.opentelemetry.sdk.logs.export.BatchLogRecordProcessor;
 import io.opentelemetry.sdk.metrics.SdkMeterProvider;
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
 import io.opentelemetry.sdk.resources.Resource;
-
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-
-import java.io.IOException;
-import java.io.PrintWriter;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.util.ArrayList;
-import java.util.List;
 
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -44,74 +38,140 @@ import org.apache.hc.core5.http.io.entity.StringEntity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.slf4j.bridge.SLF4JBridgeHandler;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MyServlet extends HttpServlet {
     private static final String INSTRUMENTATION_NAME = MyServlet.class.getName();
+    private static final String OTLP_GRPC_ENDPOINT = "http://ht-otel-collector:4317";
     private final Meter meter;
     private final Tracer tracer;
     private final LongCounter requestCounter;
     private final LongCounter dbRequestCounter;
+    private static final java.util.logging.Logger julLogger = java.util.logging.Logger.getLogger("jul-logger");
     private Context parentContext;
 
     // Constructor
     public MyServlet() {
-        OpenTelemetry otel = initOpenTelemetry();
-        this.meter = otel.getMeter(INSTRUMENTATION_NAME);
-        this.tracer = otel.getTracer(INSTRUMENTATION_NAME);
+        OpenTelemetry openTelemetry = initOpenTelemetry();
+
+        this.meter = openTelemetry.getMeter(INSTRUMENTATION_NAME);
         this.requestCounter = meter.counterBuilder("app.request.requests")
             .setDescription("Counts HTTP requests")
             .build();
         this.dbRequestCounter = meter.counterBuilder("app.db.db_requests")
             .setDescription("Counts DB requests")
             .build();
+
+        this.tracer = openTelemetry.getTracer(INSTRUMENTATION_NAME);
+
+        // Install OpenTelemetry in logback appender
+        OpenTelemetryAppender.install(openTelemetry);
+        // Install SLF4JBridgeHandler to route JUL logs to SLF4J
+        SLF4JBridgeHandler.removeHandlersForRootLogger();
+        SLF4JBridgeHandler.install();
     }
 
     static OpenTelemetry initOpenTelemetry() {
-      // Setup resource with service.name
-      Resource resource = Resource.create(Attributes.of(AttributeKey.stringKey("service.name"), "tomcat-service"));
-      // Metrics
-      SdkMeterProvider meterProvider = initSdkMeterProvider(resource);
-      // Tracing
-      SdkTracerProvider tracerProvider = initSdkTracerProvider(resource);
-      // Logging
+        // Setup resource with service.name
+        Resource resource = Resource.create(Attributes.of(AttributeKey.stringKey("service.name"), "tomcat-service"));
 
-      OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
-          .setMeterProvider(meterProvider)
-          .setTracerProvider(tracerProvider)
-          .build();
+        // Metrics
+        OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
 
-      // Making sure to close the SDK on shutdown
-      Runtime.getRuntime().addShutdownHook(new Thread(sdk::close));
+        PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
+            .setInterval(java.time.Duration.ofSeconds(10))
+            .build();
 
-      return sdk;
+        SdkMeterProvider meterProvider = SdkMeterProvider.builder()
+            .setResource(resource)
+            .registerMetricReader(metricReader)
+            .build();
+
+        // Tracing
+        OtlpGrpcSpanExporter spanExporter = OtlpGrpcSpanExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
+
+        SimpleSpanProcessor spanProcessor = SimpleSpanProcessor.builder(spanExporter).build();
+
+        SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
+            .setResource(resource)
+            .addSpanProcessor(spanProcessor)
+            .build();
+
+        // Logging
+        OtlpGrpcLogRecordExporter otlpGrpcLogRecordExporter = OtlpGrpcLogRecordExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
+
+        BatchLogRecordProcessor batchLogRecordProcessor = BatchLogRecordProcessor.builder(otlpGrpcLogRecordExporter)
+            .build();
+
+        SdkLoggerProvider loggerProvider = SdkLoggerProvider.builder()
+            .setResource(resource)
+            .addLogRecordProcessor(batchLogRecordProcessor)
+            .build();
+
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
+            .setMeterProvider(meterProvider)
+            .setTracerProvider(tracerProvider)
+            .setLoggerProvider(loggerProvider)
+            .build();
+
+        // Making sure to close the SDK on shutdown
+        Runtime.getRuntime().addShutdownHook(new Thread(sdk::close));
+
+        return sdk;
     }
 
     static SdkMeterProvider initSdkMeterProvider(Resource resource) {
-      OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
-          .setEndpoint("http://ht-otel-collector:4317")
-          .build();
+        OtlpGrpcMetricExporter metricExporter = OtlpGrpcMetricExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
 
-      PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
-          .setInterval(java.time.Duration.ofSeconds(10))
-          .build();
+        PeriodicMetricReader metricReader = PeriodicMetricReader.builder(metricExporter)
+            .setInterval(java.time.Duration.ofSeconds(10))
+            .build();
 
-      return SdkMeterProvider.builder()
-          .setResource(resource)
-          .registerMetricReader(metricReader)
-          .build();
+        return SdkMeterProvider.builder()
+            .setResource(resource)
+            .registerMetricReader(metricReader)
+            .build();
     }
 
     static SdkTracerProvider initSdkTracerProvider(Resource resource) {
-      OtlpGrpcSpanExporter spanExporter = OtlpGrpcSpanExporter.builder()
-          .setEndpoint("http://ht-otel-collector:4317")
-          .build();
+        OtlpGrpcSpanExporter spanExporter = OtlpGrpcSpanExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
 
-      SimpleSpanProcessor spanProcessor = SimpleSpanProcessor.builder(spanExporter).build();
+        SimpleSpanProcessor spanProcessor = SimpleSpanProcessor.builder(spanExporter).build();
 
-      return SdkTracerProvider.builder()
-          .setResource(resource)
-          .addSpanProcessor(spanProcessor)
-          .build();
+        return SdkTracerProvider.builder()
+            .setResource(resource)
+            .addSpanProcessor(spanProcessor)
+            .build();
+    }
+
+    static SdkLoggerProvider initSdkLoggerProvider(Resource resource) {
+        OtlpGrpcLogRecordExporter otlpGrpcLogRecordExporter = OtlpGrpcLogRecordExporter.builder()
+            .setEndpoint(OTLP_GRPC_ENDPOINT)
+            .build();
+
+        BatchLogRecordProcessor batchLogRecordProcessor = BatchLogRecordProcessor.builder(otlpGrpcLogRecordExporter)
+            .build();
+
+        return SdkLoggerProvider.builder()
+            .setResource(resource)
+            .addLogRecordProcessor(batchLogRecordProcessor)
+            .build();
     }
 
     @Override
@@ -161,14 +221,15 @@ public class MyServlet extends HttpServlet {
         String jdbcUrl = "jdbc:mysql://ht-mysql:3306/mydatabase";
         String jdbcUser = "myuser";
         String jdbcPassword = "mypassword";
+        String dbDriverClassName = "com.mysql.cj.jdbc.Driver";
 
         try {
+            julLogger.info("DB Connection initiated");
             // Load MySQL JDBC Driver
-            Class.forName("com.mysql.cj.jdbc.Driver");
+            Class.forName(dbDriverClassName);
 
             // Establish connection
-            Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser,
-                    jdbcPassword);
+            Connection connection = DriverManager.getConnection(jdbcUrl, jdbcUser, jdbcPassword);
 
             // Create a statement
             Statement statement = connection.createStatement();
