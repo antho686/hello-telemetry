@@ -117,30 +117,41 @@ public class MyServlet extends HttpServlet {
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
-        Span parentSpan = tracer.spanBuilder("GetRequest").setNoParent().startSpan();
+        // Start parent span for the request
+        Span parentSpan = tracer.spanBuilder("GetRequest")
+//            .setSpanKind(SpanKind.SERVER)
+            .setNoParent()
+            .startSpan();
         parentSpan.makeCurrent();
         parentContext = Context.current().with(parentSpan);
 
+        // Increment Metrics request counter
         requestCounter.add(1, Attributes.of(AttributeKey.stringKey("method"), "GET"));
+
         List<JSONObject> dataList = new ArrayList<>();
         PrintWriter out = response.getWriter();
         response.setContentType("text/html");
 
+        // Start a span for the sleep operation
         Span sleepSpan = tracer.spanBuilder("SleepForTwoSeconds")
             .setSpanKind(SpanKind.INTERNAL)
             .setParent(parentContext)
             .startSpan();
+
         // Sleep for 2 seconds
         try {
             Thread.sleep(2000);
         } catch (InterruptedException e) {
             e.printStackTrace();
         } finally {
+            // End the sleep span
             sleepSpan.end();
         }
 
         // Establish database connection and get data
+        // Increment Metrics DB request counter
         dbRequestCounter.add(1, Attributes.of(AttributeKey.stringKey("db.system"), "mysql"));
+        // Start a span for the database operation
         Span dbSpan = tracer.spanBuilder("DatabaseQuery")
             .setSpanKind(SpanKind.CLIENT)
             .setParent(parentContext)
@@ -197,6 +208,7 @@ public class MyServlet extends HttpServlet {
             e.printStackTrace();
             out.println("<h2>Error: " + e.getMessage() + "</h2>");
         } finally {
+            // End the DB span
             dbSpan.end();
         }
 
@@ -207,10 +219,13 @@ public class MyServlet extends HttpServlet {
     }
 
     private String getAverageAge(List<JSONObject> dataList) throws IOException {
+        // Start a span for the HTTP client operation
         Span computeSpan = tracer.spanBuilder("ComputeRequest")
             .setSpanKind(SpanKind.CLIENT)
             .setParent(parentContext)
             .startSpan();
+
+        Context traceContext = Context.current().with(computeSpan);
 
         try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
             HttpPost httpPost = new HttpPost("http://ht-python-service:5000/compute_average_age");
@@ -222,8 +237,9 @@ public class MyServlet extends HttpServlet {
             StringEntity entity = new StringEntity(requestData.toString());
             httpPost.setEntity(entity);
 
-            // W3C Trace Context
-            W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
+            // W3C Trace Context Propagation
+            W3CTraceContextPropagator traceContextPropagator = W3CTraceContextPropagator.getInstance();
+            traceContextPropagator.inject(traceContext, httpPost, HttpPost::setHeader);
 
             try (CloseableHttpResponse response = httpClient.execute(httpPost)) {
                 String responseString = EntityUtils.toString(response.getEntity());

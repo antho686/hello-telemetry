@@ -39,6 +39,10 @@ def get_tracer():
 
     return trace.get_tracer(__name__)
 
+def extract_trace_context_from_headers(headers):
+    """Extract trace context from incoming HTTP headers."""
+    return TraceContextTextMapPropagator().extract(carrier=headers)
+
 tracer: Tracer = get_tracer()
 
-__all__ = ["compute_request_counter", "tracer"]
+__all__ = ["compute_request_counter", "tracer", "extract_trace_context_from_headers"]
