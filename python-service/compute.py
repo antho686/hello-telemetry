@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from otel_metrics import compute_request_counter, tracer, extract_trace_context_from_headers
+from otel_instrumentation import compute_request_counter, tracer, extract_trace_context_from_headers, logger
 
 app = Flask(__name__)
 
@@ -12,6 +12,8 @@ def compute_average_age():
     trace_ctx = extract_trace_context_from_headers(request.headers)
     # Start a new trace span
     with tracer.start_as_current_span("compute_average_age", context=trace_ctx) as span:
+        logger.info("Average age computation in progress")
+
         # Process the request data
         data = request.json['data']
         if not data:
@@ -24,6 +26,8 @@ def compute_average_age():
 
         # Compute the average age
         average_age = round(sum(ages) / len(ages), 1)
+
+        logger.info(f"Average age computation completed. Computed average age: {average_age}")
 
     return jsonify({'average_age': average_age})
 
